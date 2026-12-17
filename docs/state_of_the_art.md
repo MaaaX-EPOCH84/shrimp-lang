@@ -147,7 +147,7 @@ and what it still needs to read belong to step 7.
 
 | Language | G1 | G2 | G3 | G4 | G5 |
 |---|---|---|---|---|---|
-| Rust | not read | not read | not read | not read | not read |
+| Rust | guaranteed | guaranteed | guaranteed | absent | by convention |
 | Zig | not read | not read | not read | not read | not read |
 | Austral | not read | not read | not read | not read | not read |
 | Hylo | not read | not read | not read | not read | not read |
@@ -170,13 +170,252 @@ and what it still needs to read belong to step 7.
 
 ### Rust
 
+**Read and approved, Maxime MARCONATO (aka MaaaX^^, aka EPOCH84),
+2026-12-14.**
+
 | Guarantee | Status | Mechanism | Cost | Source |
 |---|---|---|---|---|
-| G1 | not read | | | |
-| G2 | not read | | | |
-| G3 | not read | | | |
-| G4 | not read | | | |
-| G5 | not read | | | |
+| G1 | guaranteed | The operations that can break memory safety are refused outside `unsafe`; what a type cannot prove — an index, a division, an overflow in a debug build — stops the program when it runs | speed, spec: checks at run time where the type proves nothing, and an `unsafe` sub-language whose aliasing rules "are not determined yet" | Reference, Unsafety and its two chapters on behavior; Nomicon; run |
+| G2 | guaranteed | One owner per value, dropped where the owner leaves its scope; the borrow checker refuses the reference that outlives what it points to; no collector, and counting only in the named types `Rc` and `Arc` | refusals, reading, spec: correct programs are refused, lifetimes are written in the signatures where they cannot be elided, and the Reference does not specify the checker | Reference, Destructors and Lifetime elision; Nomicon; RFC 2094; Polonius, 2023 and 2026; run |
+| G3 | guaranteed | A `&mut` is never aliased, and two marker traits that the compiler derives, `Send` and `Sync`, decide what may cross to another thread | spec: little beyond G2 — races are "prevented mostly through Rust's ownership system alone" —, two traits that are unsafe to implement | Nomicon, Races and Send and Sync; Reference, Auto traits; run |
+| G4 | absent | Rust chose the opposite: a destructor runs at the closing brace, operators and dereferences call user code through traits, coercions are implicit, macros extend the syntax, a panic unwinds and can be caught | hidden, reading: a line runs user code it does not name, and the reader must know the traits of every type on it | Reference, Destructors, Operator expressions, Type coercions, Macros and Panic; std, `catch_unwind`; run |
+| G5 | by convention | A `match` that forgets a variant is refused and no reference is null, but an ignored `Result` is a lint that warns: the program compiles | none: the sources read state no cost | Error index, E0004; Reference, Diagnostic attributes; Book, 6.1 and 6.2; `core::result`; run |
+
+**Read on 2026-11-17, at Rust 1.100.0**, the stable release of that day
+(2026-11-12). **"Run"** means compiled or executed here, on 2026-11-17
+and 2026-11-18, by `rustc` 1.97.1 (stable) or by `rustc` 1.100.0-nightly
+of 2026-09-21 and its Miri, on witnesses of a few lines each, kept
+outside the repository. Everything else was read. 1.100.0 itself was not
+run.
+
+**G1.** The Reference lists what "cannot be used in the safe subset of
+Rust", among them: dereferencing a raw pointer, touching a mutable
+static, reading a field of a union, calling an unsafe function,
+implementing an unsafe trait, declaring an `extern` block, applying an
+unsafe attribute. Run:
+a raw pointer dereferenced outside `unsafe` is refused (`E0133`); an
+index out of bounds compiles and stops the program (exit 101, "index
+out of bounds: the len is 4 but the index is 10").
+
+- **Overflow has two defined outcomes, and the build chooses.** With
+  debug assertions "implementations must insert dynamic checks that
+  panic on overflow"; other builds "may result in panics or silently
+  wrapped values on overflow, at the implementation's discretion". Run:
+  `250 + 10` in a `u8` stops the program without `-O` and prints `4`
+  with it. Neither is undefined; the same source does two things.
+- **The cost, in the Reference's words**: "Rust's type system is a
+  conservative approximation of the dynamic safety requirements, so in
+  some cases there is a performance cost to using safe code." Nothing
+  was measured here.
+- **The `unsafe` side is not finished.** "There is no formal model of
+  Rust's semantics for what is and is not allowed in unsafe code"; "The
+  exact aliasing rules are not determined yet"; "The memory model of
+  Rust is incomplete and not fully decided."
+- **The 2024 edition closed doors that were open.** `extern` blocks
+  must now be written `unsafe extern`; `no_mangle`, `export_name` and
+  `link_section` must be written `#[unsafe(...)]`; `std::env::set_var`
+  became unsafe — "The standard library originally defined these as
+  safe functions, but it was later determined that was not correct."
+  Run: `#[no_mangle]` without `unsafe` compiles in edition 2021 and is
+  refused in edition 2024. The earlier editions are still accepted.
+- **The compiler has a hole the language does not have.** Issue
+  rust-lang/rust#25860, "Implied bounds on nested references + variance
+  = soundness hole", opened on 2015-05-28, still open, labelled
+  `I-unsound`. Run: its second example, with a use added and no
+  `unsafe` anywhere, compiles without a warning under 1.97.1 and under
+  the nightly, and prints freed memory; Miri reports "encountered a
+  dangling reference (use-after-free)". The status stays `guaranteed`:
+  the project files it as a bug of the implementation, and the language
+  as written excludes the program. What the row shows is the distance
+  between the two, eleven years wide.
+
+**G2.** Run: a value used after it was moved is refused (`E0382`), a
+reference that outlives its referent is refused (`E0597`).
+
+- **The place is in the source, the decision is not always.** "It turns
+  out that Rust actually tracks whether a type should be dropped or not
+  at runtime": a value moved on one path only is dropped, or not, at
+  the brace, on a flag kept on the stack that no line shows.
+- **A leak is safe.** "Rust also doesn't prevent this. In fact Rust has
+  a function for doing this: `mem::forget`", and "The most famous
+  example is creating a cycle of reference-counted pointers using
+  interior mutability." Run: a cycle of two `Rc` compiles and runs, and
+  Miri reports "memory leaked". G2 in Rust says where a value is
+  released if it is, not that it is.
+- **The checker is not in the Reference.** Its table of contents has no
+  chapter for it, and the words "borrow check" occur six times in the
+  whole text of 1.100.0 (searched in the one-page version), none of
+  them stating the analysis. RFC 2094, which describes it, weighs
+  22,077 tokens under the worst of the four vocabularies of
+  `tools/tokcount` (measured here), more than a fifth of Shrimp's
+  ceiling. The project's goal for 2026 lists: "Build a formal model
+  and specification of the borrow checking analysis in a-mir-formality,
+  and upstream it into the Rust reference."
+- **Refusals**: see Polonius, below.
+
+**G3.** "Safe Rust guarantees an absence of data races", and "Rust does
+not prevent general race conditions". Run: an `Rc` moved into
+`thread::spawn` is refused (`E0277`, "`Rc<u32>` cannot be sent between
+threads safely"); two scoped threads writing one variable are refused
+(`E0499`); a `static mut` touched outside `unsafe` is refused
+(`E0133`). `Send` and `Sync` "are also automatically derived traits":
+no line of a type says whether it may cross a thread, the compiler
+works it out from the fields.
+
+**G4.** Run: a `main` of two lines — a sum of two values of a user
+type, then a call that takes a reference to the result — runs user
+code five times that no line names: one `add`, one `deref`, three
+`drop`. It compiles without a warning.
+
+- The Reference says each of them plainly: "When an initialized
+  variable or temporary goes out of scope, its destructor is run";
+  "Many of the following operators can also be overloaded using
+  traits"; "Type coercions are implicit operations that change the type
+  of a value"; in a method call "the receiver may be automatically
+  dereferenced or borrowed"; "The functionality and syntax of Rust can
+  be extended with custom definitions called macros".
+- **A panic is a catchable exit.** Of `catch_unwind`: "Invokes a
+  closure, capturing the cause of an unwinding panic if one occurs."
+  The same page adds: "It is not recommended to use this function for
+  a general try/catch mechanism."
+- **What Rust keeps visible**: the `?` is written, and a function-like
+  macro is called with a `!`.
+
+**G5.** Run: a `match` that forgets a variant is refused (`E0004`,
+"non-exhaustive patterns: `Light::Amber` not covered"). A result that
+nobody reads compiles with one warning ("unused `Result` that must be
+used"); `let _ =` in front of it compiles with none; the same program
+under `#![deny(unused_must_use)]` is refused.
+
+- **The weakest part decides.** `Result` carries `#[must_use]`, an
+  attribute that "marks a value that should be used" and feeds a lint.
+  The strong part is the `match`; the status is that of the result.
+- **The rule of exhaustiveness is not in the Reference's chapter on
+  `match`**: the word does not occur there (searched). It is in the
+  error index — "the compiler cannot guarantee a matching pattern for
+  one or more possible inputs to a match expression" — and in the Book:
+  "Matches in Rust are exhaustive".
+- **Absence is a type.** "Rust doesn't have the null feature that many
+  other languages have" (Book), and a reference "must be aligned and
+  non-null" (Reference).
+- **A wildcard satisfies the rule.** "The wildcard pattern (an
+  underscore symbol) matches any value": an arm `_` takes the variant
+  added later without a word. G5 asks that every alternative be handled
+  explicitly; what that means for a wildcard is a question for step 3.
+
+**Polonius.** The refusals of G2, and what removing one of them costs.
+
+- **A correct program, named in 2017, is still refused.** RFC 2094
+  called it problem case #3 and described an analysis meant to accept
+  it. The checker that shipped does not: "Issues like 'NLL problem
+  case #3', issue #47680 and others, were therefore deferred from
+  NLLs, and left as future work, Polonius" (2023). Run: `get_default`
+  is refused by 1.97.1 (`E0499`, twice).
+- **Polonius Alpha was announced as the default on nightly on
+  2026-08-04**, "in preparation for stabilization in the next few
+  months". Run: the
+  nightly of 2026-09-21 accepts `get_default` with no flag and refuses
+  it under `-Zpolonius=off`. The release notes up to 1.100.0 do not
+  name Polonius (searched): on stable, the program is still refused as
+  far as was read.
+- **It is a subset, and the work stops there.** "Polonius Alpha is not
+  perfect; some programs that would compile under legacy Polonius (the
+  slow original implementation) don't compile with Polonius Alpha."
+  Run: the announcement's own example, a conditional reborrow
+  in a loop, is refused by 1.97.1 and by the nightly (`E0499`, `E0503`)
+  and accepted under `-Zpolonius=legacy`. And: "we don't currently have
+  any concrete plans to continue active feature work on the Polonius
+  implementation after the stabilization of Polonius Alpha."
+- **Precision is paid in compile time.** The first implementation
+  failed on it: "performance was a critically-limiting factor". The new
+  one "currently does strictly equal or more work compared to NLL";
+  "The worst case we've seen is a 2-3x regression"; and the goal: "We
+  are willing to accept a performance cost in the range of 10–20%".
+  Which cost, the goal does not say.
+- **For the corpus** (`docs/measurements.md` §6): the verdict of
+  `rustc` on `get_default` depends on the version. The entry names it.
+
+**Tree Borrows.** The `unsafe` side of G1: which unsafe code is
+undefined because it breaks what the compiler assumes of a reference.
+
+- **Two candidate models, neither adopted.** Miri checks Stacked
+  Borrows by default and Tree Borrows under `-Zmiri-tree-borrows`, both
+  marked "Experimental"; "it is likely that the eventual final aliasing
+  model of Rust will be stricter than Tree Borrows".
+- **Why a second one**: Stacked Borrows "rules out several patterns
+  that turn out to be common in real-world unsafe Rust code"; on "the
+  30 000 most widely used Rust crates", Tree Borrows "rejects 54% fewer
+  test cases than Stacked Borrows does" (abstract of the paper; the
+  paper itself was not read).
+- **Run**: one program of ten lines — a parent pointer read while a
+  child `&mut` is held, then a write through the child — is undefined
+  behavior under Stacked Borrows and prints `1` under Tree Borrows.
+  The same `unsafe` block is right or wrong according to the model.
+- **The interpreter has no specification to check against**: "Miri does
+  not catch every violation of the Rust specification in your program,
+  not least because there is no such specification."
+
+**Against the starting list (§7).** It expected "the guarantees and
+their proven implementation". Found: three guarantees of five; an
+implementation with a hole open since 2015; an `unsafe` sub-language
+still undecided at 1.100.0; a checker specified outside the Reference.
+It expected compile times among what to avoid: no source read ties
+them to the guarantees. The project's two surveys of 2025 — compiler
+performance, and State of Rust — put slow builds among the first
+problems and name linking, incremental rebuilds and procedural macros;
+the word "borrow" occurs in neither post (searched). Async, procedural
+macros and signatures are outside the five guarantees and were not
+read.
+
+**Not read**: the Ferrocene Language Specification; the Tree Borrows
+paper beyond its abstract; the full reports of the two surveys, of
+which only the posts were read. **Not measured**: what the run-time
+checks cost in speed (`docs/measurements.md` §4, at step 7).
+
+**Sources**, all read on 2026-11-17.
+
+- *The Rust Reference*, 1.100.0, https://doc.rust-lang.org/stable/reference/
+  — Unsafety, The `unsafe` keyword, Behavior considered undefined,
+  Behavior not considered unsafe, Memory model, Destructors, Lifetime
+  elision, Special types and traits, Type coercions, Macros, Panic,
+  Patterns, Diagnostic attributes; array, `match`, operator and method
+  call expressions; the one-page version for the searches.
+- *The Rustonomicon*, 1.100.0, https://doc.rust-lang.org/stable/nomicon/
+  — Meet Safe and Unsafe, What Unsafe Rust Can Do, Data Races and Race
+  Conditions, Send and Sync, Leaking, Drop Flags.
+- *The Rust Programming Language*, 1.100.0,
+  https://doc.rust-lang.org/stable/book/ — chapters 6.1 and 6.2.
+- Error index, `E0004`, 1.100.0,
+  https://doc.rust-lang.org/stable/error_codes/E0004.html
+- Standard library, 1.100.0: `std::panic::catch_unwind`, and the
+  source of `core::result`, https://doc.rust-lang.org/stable/std/
+- *The Rust Edition Guide*, 1.100.0,
+  https://doc.rust-lang.org/stable/edition-guide/rust-2024/ — Unsafe
+  attributes, Unsafe `extern` blocks, Newly unsafe functions.
+- Release notes, `RELEASES.md` of rust-lang/rust, up to 1.100.0
+  (2026-11-12).
+- RFC 2094, *Non-lexical lifetimes*, started 2017-08-02,
+  rust-lang/rfcs at commit `f17e862`,
+  https://github.com/rust-lang/rfcs/blob/master/text/2094-nll.md
+- "Non-lexical lifetimes (NLL) fully stable", 2022-08-05,
+  https://blog.rust-lang.org/2022/08/05/nll-by-default/
+- "Polonius update", 2023-10-06,
+  https://blog.rust-lang.org/inside-rust/2023/10/06/polonius-update/
+- "Enabling the next iteration of the borrow checker on nightly",
+  2026-08-04,
+  https://blog.rust-lang.org/2026/08/04/enabling-polonius-alpha-on-nightly/
+- Rust project goals, 2026, "Stabilize and model Polonius Alpha",
+  https://goals.rust-lang.org/2026/polonius.html
+- Issue rust-lang/rust#25860, last updated 2026-10-13,
+  https://github.com/rust-lang/rust/issues/25860
+- Miri, `README.md` at commit `c396ec6` (2026-08-28),
+  https://github.com/rust-lang/miri
+- Villani, Hostert, Dreyer, Jung, *Tree Borrows*, PLDI 2025, abstract,
+  https://plf.inf.ethz.ch/research/pldi25-tree-borrows.html
+- "Rust compiler performance survey 2025 results", 2025-09-10,
+  https://blog.rust-lang.org/2025/09/10/rust-compiler-performance-survey-2025-results/
+- "2025 State of Rust Survey Results", 2026-03-02,
+  https://blog.rust-lang.org/2026/03/02/2025-State-Of-Rust-Survey-results/
 
 ### Zig
 
