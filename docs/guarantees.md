@@ -177,6 +177,15 @@ allocations, no preprocessor, and no macros"; Austral: "No exceptions
 implicit type conversions". Rust does not have it: overloading, `Deref`,
 conversions through `From`, macros.
 
+*Amended on 2026-12-22, point 2.3.1, MaaaX:* every implicit conversion
+is hidden, with no exception for a widening that loses nothing or
+follows from two written types; "follows from the signatures alone"
+does not cover a conversion. Zig therefore holds G4 for control flow,
+allocation and macros and not for conversions: read and run at 0.17.1,
+it widens an integer, makes an integer a float and wraps a value in an
+optional without a word (`docs/state_of_the_art.md` §5, Zig). Austral's
+line stands as quoted and is re-read at point 2.3.2.
+
 ### G5 — No forgotten case
 
 **Statement.** Every value that can be an error or an absence has a type

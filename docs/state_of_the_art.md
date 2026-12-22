@@ -148,7 +148,7 @@ and what it still needs to read belong to step 7.
 | Language | G1 | G2 | G3 | G4 | G5 |
 |---|---|---|---|---|---|
 | Rust | guaranteed | guaranteed | guaranteed | absent | by convention |
-| Zig | not read | not read | not read | not read | not read |
+| Zig | by convention | by convention | by convention | by convention | guaranteed |
 | Austral | not read | not read | not read | not read | not read |
 | Hylo | not read | not read | not read | not read | not read |
 | Vale | not read | not read | not read | not read | not read |
@@ -419,13 +419,252 @@ checks cost in speed (`docs/measurements.md` §4, at step 7).
 
 ### Zig
 
+**Read and approved, Maxime MARCONATO (aka MaaaX^^, aka EPOCH84),
+2026-12-22.**
+
 | Guarantee | Status | Mechanism | Cost | Source |
 |---|---|---|---|---|
-| G1 | not read | | | |
-| G2 | not read | | | |
-| G3 | not read | | | |
-| G4 | not read | | | |
-| G5 | not read | | | |
+| G1 | by convention | Most illegal behavior is checked and stops the program in the `debug` and `safe` modes; the rest — a dangling pointer, a value left `undefined` — is checked in no mode and marked by no keyword, and the `fast` and `small` modes remove every check | speed: the checks, where they are kept — `safe` is listed "Medium runtime performance", `fast` "Fast"; where they are removed the checked behavior becomes undefined | Reference, Illegal Behavior, Optimization Mode, `undefined`, Memory; run |
+| G2 | by convention | No collector and no memory management by the language: every release is a call the programmer writes, `defer` and `errdefer` place it, and who owns a pointer is said in documentation; an allocator of the library reports leaks and double frees when it runs | reading, not found: every release is written and read by hand; a use after free compiles and runs, and no measurement carries what that costs | Reference, Memory, `defer`, `errdefer`; release notes 0.17.0, SafeAllocator; run |
+| G3 | by convention | Threads, a mutex and atomic builtins come with no rule: two threads writing one variable compile in every mode; an optional flag, `-fsanitize-thread`, reports the race when it runs | not found: nothing is paid in the language; a racy program compiles and counts wrong, and no measurement carries it | Reference, Thread Local Variables, Atomics, Single Threaded Builds; compiler help; `std.Io.Mutex`; run |
+| G4 | by convention | No exception, no destructor, no operator overloading, no macro, no allocation by the language: the compiler refuses or has none of them; but a value is converted without a word — an integer widened, an integer made a float, a value wrapped in an optional — and writing `@as` is left to the programmer | none: the sources read state no cost, and give it as a gain in reading | Home page; "Why Zig"; Reference, Operators, Casting, `defer`, Pass-by-value Parameters, Panic Handler; run |
+| G5 | guaranteed | A `switch` without `else` must list every value, an error union or any non-void value left unused is a compile error, and no pointer is null: absence is the type `?T`, an error the type `E!T` | none: the sources read state no cost | Reference, `switch`, Errors, Optionals, Pointers, C Pointers; "Why Zig"; run |
+
+**Read on 2026-12-22, at Zig 0.17.1**, the latest release of that day
+(2026-11-02); Zig has no stable release in the sense of a 1.0.
+**"Run"** means compiled or executed here, on 2026-12-22, by `zig`
+0.17.1 for x86_64-linux, the official archive checked against the
+SHA-256 of the download index, on witnesses of a few lines each, kept
+outside the repository. Everything else was read.
+
+**G1.** Zig names it Illegal Behavior and splits it in two. "Some
+Illegal Behavior is safety-checked": the compiler inserts a check, and
+"the safety check 'fails', which triggers a panic". "All other Illegal
+Behavior is unchecked, meaning the compiler is unable to insert safety
+checks for it. If Unchecked Illegal Behavior is invoked at runtime,
+anything can happen"; "This is similar to the concept of 'undefined
+behavior' in some other languages."
+
+- **The mode decides, and two of four turn the checks off.** "safety
+  checks are disabled by default in the fast and small optimization
+  modes", and then "Safety-Checked Illegal Behavior behaves like
+  Unchecked Illegal Behavior; that is, any behavior may result from
+  invoking it." Run: an index of 10 in an array of 4 stops the program
+  in `debug` and in `safe` ("index out of bounds: index 10, len 4",
+  exit 134) and prints `00` under `-Ofast`, exit 0; `250 + 10` in a
+  `u8` stops it in `debug` and in `safe` ("integer overflow") and
+  prints `4` under `-Ofast`.
+- **A block can turn them off in any mode**: `@setRuntimeSafety`
+  "Sets whether runtime safety checks are enabled for the scope that
+  contains the function call". It is a builtin call among others, not
+  a keyword that names the block.
+- **What no mode checks.** "Once a function returns, any Pointers to
+  variables in the function's stack frame become invalid references,
+  and dereferencing them becomes unchecked Illegal Behavior." Run: a
+  function that returns `&x` of a local is refused ("returning address
+  of expired local variable 'x'") — a refusal the Reference does not
+  state (searched); the same address passed through one `const`
+  compiles, and the read prints `42` in `debug` and `-1870720528` in
+  `safe`, exit 0 both times.
+- **`undefined` is a value of every type.** "undefined can be coerced
+  to any type. Once this happens, it is no longer possible to detect
+  that the value is undefined." Run: a branch on an `i32` left
+  `undefined` compiles and runs in every mode, and prints
+  `-1431655766` in `debug` and `safe` — the `0xaa` bytes, "only an
+  implementation feature, not a language semantic" — and `0` under
+  `-Ofast`.
+- **The stack is not checked**: "Zig code is not yet protected from
+  stack overflow".
+- **The status.** Not `checked at run time`: the weakest part is the
+  behavior no mode checks, reached by ordinary code that no word
+  marks. What Zig gives is the means — two modes that check, a refusal
+  at compile time when the fault is known there.
+
+**G2.** "The Zig language performs no memory management on behalf of
+the programmer." There is no collector and nothing is released at a
+brace: G2's second half holds by absence, its first half is the
+programmer's.
+
+- **The lifetime is a responsibility, in the Reference's words**: "It
+  is the Zig programmer's responsibility to ensure that a pointer is
+  not accessed when the memory pointed to is no longer available",
+  and "there are some helpful conventions": "the documentation for
+  the function should explain who 'owns' the pointer".
+- **The place is written**: `defer` "Executes an expression
+  unconditionally at scope exit", `errdefer` only when "the function
+  returned with an error from the block". Run: two `defer`, each runs
+  at the brace of its own block.
+- **Run**: memory freed, then read through the old slice after a
+  second allocation, compiles under `std.heap.smp_allocator` and
+  prints the other allocation's `99` in `debug` and in `safe`, exit 0;
+  an allocation never freed compiles and exits 0 without a word.
+- **The tool is an allocator, and it is chosen.** `SafeAllocator`,
+  introduced in 0.17.0 in place of `DebugAllocator`: "deinit reports
+  all leaks", "Double frees and operation (resize, remap, and free)
+  races panic or segmentation fault", "most writes after free will
+  segmentation fault or are eventually detected and panic". Run under
+  it: the leak is reported with the line of the allocation; a write
+  after free followed by a second free stops the program ("double
+  free"). Under another allocator nothing is reported.
+
+**G3.** The Reference does not state a rule: the word "race" does not
+occur in it outside "trace" and "brace" (searched in the one-page
+text), the chapter Atomics is two lines of "TODO", and of async
+functions it says they "regressed with the release of 0.11.0".
+
+- **The means**: `threadlocal`, "which makes each thread work with a
+  separate instance of the variable"; the builtins `@atomicLoad`,
+  `@atomicStore`, `@atomicRmw`, `@cmpxchgWeak`, `@cmpxchgStrong`; a
+  mutex in the library (`std.Io.Mutex`, read in the source of 0.17.1).
+- **Run**: two threads adding one million times each to one global
+  compile without a warning and print `1130816` in `debug` and
+  `1569373` in `safe`, exit 0. With `-fsanitize-thread` ("Enable
+  Thread Sanitizer", compiler help) the same program reports
+  "ThreadSanitizer: data race" and exits 66. That flag did not build
+  against this machine's own headers and built with `-target
+  x86_64-linux-gnu`, Zig's bundled libc; under
+  `-target x86_64-linux-musl` the binary crashed at start.
+- **The status** is `by convention` and not `absent`: the means exist
+  and nothing imposes them.
+
+**G4.** The doctrine is on the home page: "No hidden control flow. No
+hidden memory allocations. No preprocessor, no macros." And: "If Zig
+code doesn’t look like it’s jumping away to call a function, then it
+isn’t."
+
+- **What the compiler refuses or does not have.** "There is no
+  operator overloading. When you see an operator in Zig, you know
+  that it is doing something from this table, and nothing else." Run:
+  `a + b` on two structs is refused ("invalid operands to binary
+  expression"). No destructor: the only code that runs at a brace is
+  the `defer` written in the same function. No exception: an error is
+  a value, and `try` is written.
+- **Allocation is a convention the library keeps**: "There is no new
+  keyword or any other language feature that uses a heap allocator";
+  "by convention, there is no default allocator in Zig. Instead,
+  functions which need to allocate accept an Allocator parameter."
+  The language allocates nothing; that a library function says so in
+  its signature is a rule of the standard library, not of the
+  compiler.
+- **The weakest part: conversions.** "Type coercions are only allowed
+  when it is completely unambiguous how to get from one type to
+  another, and the transformation is guaranteed to be safe. There is
+  one exception, which is C Pointers." Run: one program passes a `u8`
+  where a `u16` is expected, a `u8` where a `?u8` is, a pointer to an
+  array where a slice is, and assigns a `u32` to an `f64`, without a
+  word and without a warning; a `u16` assigned to a `u8` is refused
+  ("unsigned 8-bit int cannot represent all possible unsigned 16-bit
+  values"). None of these runs user code. G4 forbids implicit
+  conversions (`docs/guarantees.md` §2); Zig permits the ones that
+  lose nothing, and that is the part that decides.
+- **Two things a line does not show.** A struct passed by value: "Zig
+  may choose to copy and pass by value, or pass by reference,
+  whichever way Zig decides will be faster." Run: a global struct of
+  512 bytes passed by value to a function that writes the global and
+  then reads its parameter prints the old value in `debug`, `safe` and
+  `fast` — a copy all three times; one case, which does not show that
+  Zig always copies. A failed check runs the panic handler, which a
+  program may replace by a declaration named `panic` in its root file:
+  user code, on a path that never returns.
+- **For step 3**: either the signature says copy or reference, or the
+  compiler chooses and guarantees that no program can tell.
+- **Decided at the reading, MaaaX, 2026-12-22**: every implicit
+  conversion is hidden — what is not explicit is hidden —, with no
+  exception for a widening that loses nothing or follows from two
+  written types. The rule is the same for every language of the grid.
+- **Against `docs/guarantees.md`.** Its line "Who has it" named Zig
+  for G4, on the home page's sentence. That sentence covers control
+  flow, allocation and macros, and was read again as written; it does
+  not cover conversions. The line is amended the same day.
+
+**G5.** "When a switch expression does not have an else clause, it
+must exhaustively list all the possible values. Failure to do so is a
+compile error". Run: a `switch` that forgets a variant is refused
+("switch must handle all possibilities", "unhandled enumeration
+value: 'amber'"); a call whose error union nobody reads is refused
+("error union ... is ignored"), and so is `_ =` in front of it
+("error union is discarded"); a call whose `u8` nobody reads is
+refused ("all non-void values must be used"); a `?u8` assigned to a
+`u8` is refused; `null` assigned to a `*u8` is refused.
+
+- **What Rust warns of, Zig refuses**, and beyond errors: every
+  non-void value.
+- **The explicit ways out compile**: `catch {}` and `_ =` on a plain
+  value; `else` in a `switch`, which takes the variant added later
+  without a word — the question G5 leaves to step 3, as for Rust's
+  wildcard.
+- **Unwrapping meets G1.** Run: `catch unreachable` on an error stops
+  the program in `debug` ("attempt to unwrap error: Broken"); it is
+  safety-checked illegal behavior, hence undefined under `-Ofast`.
+- **Zero survives in one type**, `[*c]T`, which "Allows address 0":
+  "The only valid reason for using a C pointer is in auto-generated
+  code from translating C code."
+- **The intent, in the project's words**: "Zig is designed such that
+  the laziest thing a programmer can do is handle errors correctly".
+
+**What it pays instead.** For G1, G2 and G3 Zig pays at run time, and
+only where a check exists: a stop in two modes of four for what is
+checked, nothing for a dangling pointer or a race unless a tool chosen
+by the programmer is in place. The discipline is asked of the one who
+writes. It buys a language with no checker to specify and no correct
+program refused for ownership.
+
+**Stability and specification**, outside the five guarantees and read
+because §7 expected them.
+
+- **Not at 1.0, and the language still moves.** The 0.17.0 release
+  notes call the stabilization "a requirement before tagging Zig
+  1.0"; "23 undecided language proposals remain open on the Codeberg
+  issue tracker, and 61 undecided language proposals remain open on
+  the legacy GitHub issue tracker". The same release removes four
+  pieces of syntax or types: array multiplication, `void{}`, the
+  capture of `errdefer`, `i0`.
+- **The release says what it is**: "Zig has known bugs,
+  miscompilations, and regressions."
+- **No specification.** The grammar was made to agree with the parser
+  in 0.17.0, which "unblocks future grammar changes and language
+  specification work". The Reference is one page: 125,279 tokens at
+  0.17.1 under the worst of the four vocabularies of `tools/tokcount`
+  (measured here), against 117,907 at 0.15.1 (`docs/spec_size.md`).
+
+**Against the starting list (§7).** It expected "not safe by
+construction": found, and narrower than expected on one point — the
+compiler refuses the direct return of a local's address. It expected
+"not at 1.0, breaks with every version": found for 0.17.0; the other
+versions were not read. It expected the doctrine of the explicit:
+found for control flow and allocation, not for conversions. It
+expected errors and optionals as values: found, and enforced harder
+than in Rust. `comptime` is outside the five guarantees and was not
+read.
+
+**Not read**: the overview page of ziglang.org; the documentation of
+the standard library beyond the two files named; the release notes
+before 0.17.0; the issue trackers. 0.17.1 has no release notes of its
+own (the address answers 404). **Not measured**: what the checks cost
+in speed (`docs/measurements.md` §4, at step 7).
+
+**Sources**, all read on 2026-12-22.
+
+- *Zig Language Reference*, 0.17.1,
+  https://ziglang.org/documentation/0.17.1/ — Introduction, `undefined`,
+  Thread Local Variables, Operators, Pointers, C Pointers, `switch`,
+  `defer`, Pass-by-value Parameters, Errors, Optionals, Casting,
+  Atomics, Async Functions, `@setRuntimeSafety`, Optimization Mode,
+  Single Threaded Builds, Illegal Behavior, Memory, Panic Handler; the
+  one-page text for the searches. The copy shipped in the archive
+  differs from it only by the build paths of its examples (compared).
+- Home page, https://ziglang.org/
+- "Why Zig When There is Already C++, D, and Rust?",
+  https://ziglang.org/learn/why_zig_rust_d_cpp/
+- 0.17.0 Release Notes, release of 2026-10-01,
+  https://ziglang.org/download/0.17.0/release-notes.html — Language
+  Changes, SafeAllocator Introduced, This Release Contains Bugs,
+  Roadmap.
+- Download index, https://ziglang.org/download/index.json — versions,
+  dates and SHA-256.
+- `zig build-exe --help`, 0.17.1 — `-O`, `-fsanitize-thread`.
+- Standard library, source of 0.17.1 as shipped in the archive:
+  `lib/std/heap/SafeAllocator.zig`, `lib/std/Io.zig` (`Mutex`).
 
 ### Austral
 
@@ -605,7 +844,9 @@ found.
 
 **`docs/guarantees.md` is not touched.** Its "Who has it" lines were
 re-read on 2026-10-21 and stand as approved; the grid takes them up
-and extends them.
+and extends them. *Amended on 2026-12-22, point 2.3.1, MaaaX:* a line
+the grid contradicts is corrected there by a dated and signed note,
+the same rule applying to every language; first case, Zig and G4.
 
 ## 7. The starting list, a priori
 
