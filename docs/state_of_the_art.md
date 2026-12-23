@@ -149,7 +149,7 @@ and what it still needs to read belong to step 7.
 |---|---|---|---|---|---|
 | Rust | guaranteed | guaranteed | guaranteed | absent | by convention |
 | Zig | by convention | by convention | by convention | by convention | guaranteed |
-| Austral | not read | not read | not read | not read | not read |
+| Austral | by convention | guaranteed | absent | guaranteed | by convention |
 | Hylo | not read | not read | not read | not read | not read |
 | Vale | not read | not read | not read | not read | not read |
 | Mojo | not read | not read | not read | not read | not read |
@@ -668,13 +668,290 @@ in speed (`docs/measurements.md` §4, at step 7).
 
 ### Austral
 
+**Read and approved, Maxime MARCONATO (aka MaaaX^^, aka EPOCH84),
+2026-12-23.**
+
 | Guarantee | Status | Mechanism | Cost | Source |
 |---|---|---|---|---|
-| G1 | not read | | | |
-| G2 | not read | | | |
-| G3 | not read | | | |
-| G4 | not read | | | |
-| G5 | not read | | | |
+| G1 | by convention | An overflow, a division by zero and an index out of bounds stop the program, always: there is no mode that removes the checks; no variable is uninitialized, and pointers exist only in a module that says `pragma Unsafe_Module`; but the result of a conversion between numeric types is stated nowhere, and the built-in one from a float to an integer is an unchecked C cast | speed: the checks, on every arithmetic operator — "the performance cost of overflow checking" | Features; Specification, Goals, Expressions, Unsafe Modules, Error Handling; Tutorial, Basic Types; compiler source; run |
+| G2 | guaranteed | A value of a type declared `Linear` is used exactly once on every path, or the program is refused: a release is a call that consumes the value, forgetting it or making it twice does not compile; a reference lives in the block that borrows it; no collector, no destructor | reading, refusals: every release is written and linear values are threaded through the calls — "we sacrifice terseness and programmer ergonomics for simplicity" | Specification, Type System, Linearity Checking, Statements, Linear Types; Features; run |
+| G3 | absent | No thread, no task and no lock in the specification, the standard library or the compiler; "Safe concurrency" is given as a benefit of linear types and nothing implements it | not found: a program is one thread, unless it calls C from an unsafe module where "all guarantees are lost" | Features; Specification, Linear Types, Capability-Based Security; compiler and library source, searched |
+| G4 | guaranteed | No exception, no destructor, no macro, no overloading outside type classes, no operator on a user type, no call the source does not write; a value changes type only through a function that is called, and the refusal covers the widening that loses nothing | reading: longer code, by choice — Austral "has _much_ more verbose code around error handling" | Features; Specification, Error Handling, Linear Types, Module System; Tutorial, Basic Types; run |
+| G5 | by convention | A `case` must name every case of a union and has no default; absence is `Option[T]` and no safe type is null; but a result is impossible to ignore only when its type is linear: a call whose `Either` or `Option` nobody reads compiles without a word | none: the sources read state no cost | Specification, Statements, Austral.Pervasive, Austral.Memory; run |
+
+**Read on 2026-12-22.** The compiler is **Austral 0.2.0**, the latest
+release of that day (2023-06-27, tag at commit `44c2098`); the
+main branch is twenty-five commits further, the last on 2025-07-28
+(`0962d2a`), and no release was cut from it. The specification is not
+versioned with the compiler: it lives in the repository of the site,
+read at commit `7e7e323` (2026-06-06), whose last three changes to the
+specification are a quotation, a typo and a script address by their
+titles; the one before is of 2023-11-09. **"Run"** means compiled or
+executed here, on 2026-12-22, by `austral` 0.2.0 for x86_64-linux, the
+official binary checked against the SHA-256 of its release notes and
+started through this machine's loader (it names a Nix one), with `cc`
+13.3.0 behind it — Austral emits C —, on thirty-six witnesses of a few
+lines each, kept outside the repository. Everything else was read.
+
+**The specification and the compiler are two languages.** The README
+of 0.2.0 says: "The compiler implements every feature of the spec."
+Run: the borrow statement as the specification writes it (`borrow X as
+X' in R do`) is a parse error, and 0.2.0 wants `borrow x: &[T, R] :=
+&y do`; the cast the specification gives for "Converting between
+different integer and floating point types" is refused ("Cannot cast
+to `Nat16` from `Nat8`"), and the conversion is a family of functions,
+`toNat8` to `toFloat64`, that neither the specification nor the
+tutorial names (searched). The specification still describes
+`FixedArray`, which the release notes of 0.2.0 remove, and its chapter
+Syntax opens on "This section is out of date." By the rule fixed for
+2.3, the status is read in the text and the mechanism line says what
+0.2.0 does; where they part, the paragraph says so.
+
+**G1.** Austral does not promise the absence of undefined behavior:
+the word occurs once in the specification, about a scheme of
+exceptions it rejects (searched). What it promises is narrower —
+"Austral has well-defined semantics for all arithmetic operations on
+numeric types" — and, among its goals, "we sacrifice absolute safety
+for implementational simplicity".
+
+- **What is checked is always checked.** "Austral's built-in
+  arithmetic operators abort on overflow"; of an index, "If an index
+  is out-of-bounds, the program aborts"; of a division, "the program
+  aborts due to a division-by-zero error". Run: `250 + 10` in a `Nat8`
+  stops the program ("Overflow in trappingAdd (Nat8)", exit 255); an
+  index of 10 in a span of 4 stops it ("Array index out of bounds.");
+  a division by zero stops it. The compiler has one way to build, and
+  no flag turns a check off (compiler help).
+- **The way out is a function, and it is written**: `modularAdd` and
+  its three siblings, "arithmetic that wraps around without abort".
+- **No uninitialized variable.** A `let` without a value is a parse
+  error (run): the grammar has no such form.
+- **The escape is named, at the scale of a module.** "An unsafe module
+  is a module that can access FFI features": it alone may import
+  `Austral.Memory` and declare a foreign function. Run: the import
+  without the pragma is refused ("Cannot import from the
+  `Austral.Memory` module in a safe module"); with it, a read after
+  `deallocate` and a second `deallocate` compile, and the C library
+  stops the program on the second ("double free detected"). No
+  keyword marks the unsafe lines inside such a module: the whole file
+  is the block.
+- **The weakest part: a number that changes type.** The specification
+  says of a cast between numeric types that it "is valid", and nothing
+  of its result. In 0.2.0 the conversion functions return an `Option`,
+  and between integers the option is honest — run: `toNat8` of 200
+  gives the value, of 300 gives `None`. From a float it is not: the
+  source of the built-in module reads `Some(value => @embed(Int32,
+  "((au_int32_t)($1))", value))`, a C cast with no test. Run, no
+  unsafe module anywhere: `toInt32` of `1.0e30` prints `-2147483648`,
+  and the same emitted C compiled with `-O2` prints `2147483647`. One
+  program, two results, and the text chooses neither. The main branch
+  carries the same line.
+- **The stack is not checked.** The specification files a stack
+  overflow under "Abstract Machine Corruption", for which "we can do
+  nothing". Run: an unbounded recursion ends on a segmentation fault,
+  exit 139, without a message.
+- **The status.** Not `guaranteed`: Rust keeps that word with a hole in
+  its compiler because the language as written excludes the program;
+  here the text leaves the result open, which is what G1 forbids
+  ("semantics left open"). Not `checked at run time`: nothing checks
+  the conversion. The mechanism line says which part is stronger, and
+  it is nearly all of it. Approved by MaaaX at the reading,
+  2026-12-23.
+
+**G2.** "A variable `x` of a linear type must be used once and exactly
+once in the scope in which it is defined", and "You cannot return from
+a function while there are any unconsumed linear values." There is no
+collector — "not primarily because of performance concerns, but
+because it would require an arbitrarily complex runtime" — and no
+destructor: nothing runs at the end of a block.
+
+- **Run, six refusals**: a linear value never consumed ("is not
+  consumed by the time of the return statement"); consumed twice
+  ("has already been consumed"); forgotten on one path only, an early
+  `return` inside an `if`; consumed in a loop; returned by a call and
+  dropped ("Cannot discard a value in the `Linear` universe");
+  consumed while borrowed ("cannot be consumed while it is
+  borrowed").
+- **A reference cannot outlive its block.** It carries the name of a
+  region that exists only inside the borrow statement; outside, the
+  type cannot be written. Run: a reference kept in a `let` is refused
+  for exactly that ("Unable to find a type with the name `rho`"), and
+  a second mutable borrow of a borrowed variable is refused.
+- **Linear is declared, not deduced.** "A type is linear if it
+  physically contains a linear type, or is declared to be linear." The
+  guarantee therefore rests on the author of the unsafe module that
+  wraps a pointer or a file handle: "linear interface, non-linear
+  interior. Inside the trust boundary, there is a light amount of
+  unsafe FFI code". The same holds of Rust's `unsafe`.
+- **The whole checker is seven rules**: the chapter Linearity Checking
+  weighs 413 tokens (measured here). It is the choice the rationale
+  defends against Rust's — "the ownership tracking scheme is not a
+  fixed algorithm that is set in stone in a standards document" — and
+  it names its price: "In short: we sacrifice terseness and programmer
+  ergonomics for simplicity."
+- **Memory and resources are one case.** A buffer and a file are both
+  linear values, both released by a call that is written. Shrimp keeps
+  the model for resources and gives memory back at the brace
+  (`docs/guarantees.md`, G4).
+
+**G3.** The specification, the tutorial and the two feature lists were
+searched for "thread", "concurren", "race", "async" and "global": the
+only statements are "No global state", "No first-class async", and the
+fourth benefit of linear types — "Safe concurrency. A value of a linear
+type, by definition, has only one owner: we cannot duplicate it,
+therefore, we cannot have multiple owners across threads." The
+compiler, its C prelude and the standard library were searched for
+"thread", "mutex" and "atomic" at 0.2.0 and on the main branch: nothing
+but a list of C keywords.
+
+- **The status is `absent`, and not `guaranteed`.** A safe Austral
+  program cannot race, because it cannot start a second thread. That
+  is a language without concurrency, not a language that excludes
+  races among threads; the mechanism is announced and was never
+  written, and by the rule fixed for 2.3 an announced mechanism does
+  not count. Approved by MaaaX at the reading, 2026-12-23.
+- **What it pays instead**: a thread comes only from C, through an
+  unsafe module, where the project's own words are "all guarantees are
+  lost at the FFI boundary".
+
+**G4.** The anti-features are a list: "No destructors.", "No exceptions
+(and no surprise control flow).", "No implicit function calls.", "No
+implicit type conversions.", "No global state.", "No macros.", "No
+function overloading (except through typeclasses, where it is
+bounded)."
+
+- **Conversions, re-read under the rule of 2026-12-22** (every
+  implicit conversion is hidden). Run, all refused: a `Nat8` passed
+  where a `Nat16` is expected ("Expected a value of type `Nat16`, but
+  got a value of type `Nat8`"), an `Int32` assigned to a `Float64`, a
+  value assigned to an `Option` of its type, an `Int32` as the
+  condition of an `if`. The widening that loses nothing is refused
+  like the rest: the line of `docs/guarantees.md` stands.
+- **A constant takes its type from the place it is written.** "Integer
+  constants have type `Int32` by default, but to improve programmer
+  ergonomics, the compiler will try to find a type for an integer
+  constant that makes the surrounding context work." Run: `let a: Nat8
+  := 3` and `a + 3` compile; `let a: Nat8 := 300` is refused ("does
+  not fit the type"); `let f: Float64 := 3` is refused. No variable
+  changes type. **Decided at the reading, MaaaX, 2026-12-23**: a
+  constant typed by its context is not an implicit conversion.
+- **No operator on a user type.** Run: `a + b` on two records is
+  refused ("Both operands of an arithmetic operator must be numeric
+  types"). Arithmetic has no precedence: an expression deeper than one
+  level "has to be fully parenthesized".
+- **Nothing runs at a brace or on an error.** No destructor, and a
+  failed check ends the program without cleanup: "There is nothing
+  simpler than calling `_exit(-1)`"; "there are no implicit function
+  calls, no surprise control flow, no complicated unwinding schemes."
+- **No allocation by the language**: memory comes from `allocate` and
+  `allocateBuffer` of `Austral.Memory`, which only an unsafe module
+  may call.
+- **Type classes dispatch at compile time.** `printLn(x)` and `a + b`
+  on numbers resolve to an instance by the types written; instances
+  are imported with their module without being named ("all public
+  typeclass instances in $M$ are imported automatically").
+
+**G5.** "For each case in a union, there must be a corresponding
+`when` clause in the `case` statement." Run: a `case` that forgets a
+case is refused ("Non-exhaustive case statement."); an `else` inside a
+`case` is a parse error — the question step 3 inherits from Rust's
+wildcard and Zig's `else` does not arise; an `Option[Int32]` assigned
+to an `Int32` is refused.
+
+- **Null lives in the unsafe module only**: `Austral.Memory` has "the
+  type of nullable pointers", and in 0.2.0 a `nullCheck` that returns
+  an `Option`.
+- **The weakest part: a result can be dropped.** "Evaluates that
+  expression and discards its value. Note that discarding statements
+  are illegal where `e` is of a linear type." Run: a function returns
+  `Either[Failure, Int32]`, the caller writes `risky();` and the
+  program compiles and exits 0; `toNat8(b);` compiles the same way.
+  The project's own tests drop the `Int32` of `putchar`.
+- **The status** is Rust's, for the same reason and one step lower:
+  Rust warns, Austral says nothing. The means exists — declare the
+  error type `Linear` — and nothing imposes it.
+
+**What it pays instead.** Austral pays in the source: every release
+and every conversion is a call, a linear value goes in and comes back
+out of each function that touches it, and error paths are written by
+hand. It buys a checker of seven rules and a language without
+destructor, exception or unwinding. For G3 it pays by having no
+threads at all.
+
+**Stability and specification**, outside the five guarantees and read
+because §7 expected them.
+
+- **The specification is small, as announced.** Its normative chapters
+  — syntax, modules, types, type classes, declarations, statements,
+  expressions, linearity, the two built-in modules, the C interface —
+  weigh 15,177 tokens under the worst of the four vocabularies of
+  `tools/tokcount`; with the goals and the rationale, 40,158 (measured
+  here, on the Markdown sources). Go's is 56,519
+  (`docs/spec_size.md`).
+- **It is small partly because it is unfinished**: the assignment
+  carries "[TODO: describe the semantics of lvalues]", a cast has no
+  stated result, and the conversion functions, spans and the current
+  borrow syntax are not in it.
+- **The goal is the one of Shrimp**: "A programmer should be able to
+  learn the language in its entirety by reading this specification",
+  and "code written in Austral that depends only on the standard
+  library should compile and run without changes decades into the
+  future".
+- **No release in three and a half years.** 0.2.0 changed the borrow
+  syntax and removed a type; nothing was released since 2023-06-27.
+  The roadmap in the repository is for the first quarter of 2023.
+
+**Against the starting list (§7).** It expected linear types: found,
+and they hold G2 as written and as run. It expected a tiny
+specification: found, 15,177 tokens, with the reserve that the text
+lags the compiler. "Niche": one author's specification, one compiler,
+twenty-nine open issues and pull requests on the day.
+
+**Against `docs/guarantees.md`.** Three of its lines name Austral and
+the grid agrees with two. G2 ("Memory can be managed safely and
+without runtime overhead") and G4 stand, G4 after the re-reading its
+note of 2026-12-22 asked for. G1 quotes "well-defined semantics for
+all arithmetic operations": true of the operators, and the status of
+the row is decided by a conversion the sentence does not cover. G5
+quotes "algebraic data types … with exhaustiveness checking": true,
+and silent on a dropped result. Both lines are amended on
+2026-12-23, at the approval of this lot.
+
+**Not read**: the tutorial beyond Basic Types; in the rationale, the
+sections on syntax and on capabilities other than the FFI boundary,
+and the middle of Error Handling (exceptions, affine types, prior
+art); the standard library beyond its list of files; the issue
+tracker, beyond three searches that returned no open issue for
+"unsound", "soundness" or "linearity bug"; the served page of the
+specification, compared with the repository on two sentences only.
+**Not measured**: what the checks cost in speed, and how many correct
+programs the linearity rules refuse (`docs/measurements.md`, at
+step 7). **Not run**: the main branch, which has no binary.
+
+**Sources**, all read on 2026-12-22.
+
+- *The Austral Language Specification*, Fernando Borretti, repository
+  `austral/austral.github.io`, commit `7e7e323` (2026-06-06),
+  directory `_spec/`, served at https://austral-lang.org/spec/spec.html
+  — Design Goals, Linear Types (what they provide, the trust
+  boundary, borrowing, the cutting room floor), Error Handling
+  (categories, terminate program, conclusion), Capability-Based
+  Security (the FFI boundary), Syntax, Module System, Type System,
+  Type Classes,
+  Declarations, Statements, Expressions, Linearity Checking,
+  Austral.Memory, Austral.Pervasive, The C Interface.
+- Features, https://austral-lang.org/features, same commit.
+- Tutorial, same commit: Basic Types,
+  https://austral-lang.org/tutorial/basic-types
+- Repository `austral/austral`, https://github.com/austral/austral,
+  tag `v0.2.0` (2023-06-27) and branch `master` at `0962d2a`
+  (2025-07-28): `README.md`, `ROADMAP.md`,
+  `lib/builtin/Pervasive.aui`, `lib/builtin/Pervasive.aum`,
+  `lib/builtin/Memory.aui`, `lib/prelude.c`, `lib/Util.ml` (the `cc`
+  command), `standard/`, `test-programs/`.
+- Release notes of 0.2.0, with the SHA-256 of the binary,
+  https://github.com/austral/austral/releases/tag/v0.2.0
+- `austral compile --help`, 0.2.0.
 
 ### Hylo
 

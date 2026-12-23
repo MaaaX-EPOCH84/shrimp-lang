@@ -63,6 +63,15 @@ Behavior" (Nomicon). Austral: "well-defined semantics for all
 arithmetic operations". Zig does not have it: it uses "Illegal
 Behavior" as a tool, checked or not depending on the build mode.
 
+*Amended on 2026-12-23, point 2.3.2, MaaaX:* Austral's sentence holds
+for the arithmetic operators and does not cover a conversion between
+numeric types, whose result its specification states nowhere. Read and
+run at 0.2.0, an overflow, a division by zero and an index out of
+bounds always stop the program, and the built-in conversion of a float
+to an integer is an unchecked C cast that gives two results for one
+program: Austral holds G1 by convention
+(`docs/state_of_the_art.md` §5, Austral).
+
 ### G2 — Lifetimes decided at compile time
 
 **Statement.** For every resource — memory, file, lock — the place where
@@ -186,6 +195,12 @@ it widens an integer, makes an integer a float and wraps a value in an
 optional without a word (`docs/state_of_the_art.md` §5, Zig). Austral's
 line stands as quoted and is re-read at point 2.3.2.
 
+*Re-read on 2026-12-23, point 2.3.2, MaaaX:* Austral's line stands.
+Run at 0.2.0, a widening that loses nothing, an integer made a float
+and a value made an optional are all refused without a written call;
+a constant typed by the place it is written is not an implicit
+conversion.
+
 ### G5 — No forgotten case
 
 **Statement.** Every value that can be an error or an absence has a type
@@ -217,6 +232,12 @@ impossible; pressure on the design of sum types (step 3).
 **Who has it.** Rust (in part: an ignored result is only a warning),
 Austral ("algebraic data types … with exhaustiveness checking"), Zig
 (error unions, exhaustive `switch`).
+
+*Amended on 2026-12-23, point 2.3.2, MaaaX:* Austral has it in part,
+as Rust does. Its `case` is exhaustive and has no default, but a
+result can be ignored unless its type is declared linear: read and run
+at 0.2.0, a call whose `Either` nobody reads compiles without a
+warning (`docs/state_of_the_art.md` §5, Austral).
 
 ## 2 bis. The C boundary
 
